@@ -8,24 +8,32 @@ import org.slf4j.LoggerFactory;
 
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.lang.reflect.Method;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
+import java.text.SimpleDateFormat;
 import java.util.Base64;
+import java.util.Date;
+import java.util.HashMap;
+import java.util.Map;
+import java.util.TimeZone;
 
 /**
  * Zoom provider — uses Zoom Server-to-Server OAuth to obtain an access token,
- * then creates an instant meeting and returns the {@code join_url}.
+ * then creates a meeting and returns the {@code join_url}.
+ * <p>
+ * Dynamically resolves appointment metadata (start time & duration) if available:
+ * <ul>
+ *   <li>If appointment metadata is found: creates a Scheduled Meeting (type=2) with start_time & duration</li>
+ *   <li>If appointment metadata is unavailable: falls back to Instant Meeting (type=1)</li>
+ * </ul>
  * <p>
  * Required global properties:
  * <ul>
  *   <li>{@code nidan.teleconsultation.zoom.accountId}</li>
  *   <li>{@code nidan.teleconsultation.zoom.clientId}</li>
  *   <li>{@code nidan.teleconsultation.zoom.clientSecret}</li>
- * </ul>
- * Optional:
- * <ul>
- *   <li>{@code nidan.teleconsultation.zoom.meetingTopic} (default: "Teleconsultation")</li>
  * </ul>
  */
 public class ZoomTeleconsultationProvider implements TeleconsultationProvider {
@@ -47,6 +55,11 @@ public class ZoomTeleconsultationProvider implements TeleconsultationProvider {
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
+    private static class ScheduledAppointmentInfo {
+        String startTimeIso;
+        int durationMinutes;
+    }
+
     @Override
     public String getProviderName() {
         return "zoom";
@@ -67,10 +80,51 @@ public class ZoomTeleconsultationProvider implements TeleconsultationProvider {
 
         try {
             String accessToken = fetchAccessToken(accountId, clientId, clientSecret);
-            return createMeeting(accessToken, topic + " — " + uuid);
+            ScheduledAppointmentInfo apptInfo = fetchAppointmentDetails(uuid);
+            return createMeeting(accessToken, topic + " — " + uuid, apptInfo);
         } catch (Exception e) {
             log.error("[nidan-teleconsultation] Zoom meeting creation failed for uuid={}", uuid, e);
             throw new RuntimeException("Failed to create Zoom meeting: " + e.getMessage(), e);
+        }
+    }
+
+    // ── Appointment Metadata Resolution ─────────────────────────────────────
+
+    private ScheduledAppointmentInfo fetchAppointmentDetails(String uuid) {
+        if (blank(uuid)) return null;
+        try {
+            Class<?> apptServiceClass = Context.loadClass("org.openmrs.module.appointments.service.AppointmentsService");
+            Object apptService = Context.getService(apptServiceClass);
+            if (apptService == null) return null;
+
+            Method getApptMethod = apptServiceClass.getMethod("getAppointmentByUuid", String.class);
+            Object appointment = getApptMethod.invoke(apptService, uuid);
+            if (appointment == null) return null;
+
+            Method getStartMethod = appointment.getClass().getMethod("getStartDateTime");
+            Method getEndMethod   = appointment.getClass().getMethod("getEndDateTime");
+
+            Date startDate = (Date) getStartMethod.invoke(appointment);
+            Date endDate   = (Date) getEndMethod.invoke(appointment);
+
+            if (startDate == null) return null;
+
+            SimpleDateFormat sdf = new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'");
+            sdf.setTimeZone(TimeZone.getTimeZone("UTC"));
+
+            ScheduledAppointmentInfo info = new ScheduledAppointmentInfo();
+            info.startTimeIso = sdf.format(startDate);
+
+            if (endDate != null && endDate.after(startDate)) {
+                long diffMs = endDate.getTime() - startDate.getTime();
+                info.durationMinutes = Math.max(1, (int) (diffMs / (60 * 1000)));
+            } else {
+                info.durationMinutes = 30;
+            }
+            return info;
+        } catch (Exception e) {
+            log.debug("[nidan-teleconsultation] Could not resolve appointment details for uuid={}, using instant meeting fallback", uuid, e);
+            return null;
         }
     }
 
@@ -95,9 +149,9 @@ public class ZoomTeleconsultationProvider implements TeleconsultationProvider {
         return token;
     }
 
-    // ── Step 2: Create instant meeting ──────────────────────────────────────
+    // ── Step 2: Create Zoom meeting ──────────────────────────────────────────
 
-    private String createMeeting(String accessToken, String topic) throws Exception {
+    private String createMeeting(String accessToken, String topic, ScheduledAppointmentInfo apptInfo) throws Exception {
         String meetingUrl = gp(PROP_MEETING_URL);
         if (blank(meetingUrl)) meetingUrl = DEFAULT_MEETING_URL;
         HttpURLConnection conn = openConnection(meetingUrl, "POST");
@@ -105,10 +159,23 @@ public class ZoomTeleconsultationProvider implements TeleconsultationProvider {
         conn.setRequestProperty("Content-Type", "application/json");
         conn.setDoOutput(true);
 
-        // type=1 → instant meeting; join_before_host + no waiting room for clinical use
-        String body = "{\"topic\":\"" + escapeJson(topic) + "\","
-                + "\"type\":1,"
-                + "\"settings\":{\"join_before_host\":true,\"waiting_room\":false}}";
+        Map<String, Object> bodyMap = new HashMap<>();
+        bodyMap.put("topic", topic);
+
+        Map<String, Object> settingsMap = new HashMap<>();
+        settingsMap.put("join_before_host", true);
+        settingsMap.put("waiting_room", false);
+        bodyMap.put("settings", settingsMap);
+
+        if (apptInfo != null) {
+            bodyMap.put("type", 2); // Scheduled meeting
+            bodyMap.put("start_time", apptInfo.startTimeIso);
+            bodyMap.put("duration", apptInfo.durationMinutes);
+        } else {
+            bodyMap.put("type", 1); // Instant meeting
+        }
+
+        String body = MAPPER.writeValueAsString(bodyMap);
 
         try (OutputStream os = conn.getOutputStream()) {
             os.write(body.getBytes(StandardCharsets.UTF_8));
@@ -140,10 +207,6 @@ public class ZoomTeleconsultationProvider implements TeleconsultationProvider {
             throw new RuntimeException("HTTP " + code + " from Zoom: " + node.toString());
         }
         return node;
-    }
-
-    private static String escapeJson(String s) {
-        return s.replace("\\", "\\\\").replace("\"", "\\\"");
     }
 
     private static String gp(String key) {

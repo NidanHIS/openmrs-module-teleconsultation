@@ -23,35 +23,38 @@ import java.util.TimeZone;
  * Zoom provider — uses Zoom Server-to-Server OAuth to obtain an access token,
  * then creates a meeting and returns the {@code join_url}.
  * <p>
- * Dynamically resolves appointment metadata (start time & duration) if available:
+ * Dynamically resolves appointment metadata (start time & duration) if
+ * available:
  * <ul>
- *   <li>If appointment metadata is found: creates a Scheduled Meeting (type=2) with start_time & duration</li>
- *   <li>If appointment metadata is unavailable: falls back to Instant Meeting (type=1)</li>
+ * <li>If appointment metadata is found: creates a Scheduled Meeting (type=2)
+ * with start_time & duration</li>
+ * <li>If appointment metadata is unavailable: falls back to Instant Meeting
+ * (type=1)</li>
  * </ul>
  * <p>
  * Required global properties:
  * <ul>
- *   <li>{@code nidan.teleconsultation.zoom.accountId}</li>
- *   <li>{@code nidan.teleconsultation.zoom.clientId}</li>
- *   <li>{@code nidan.teleconsultation.zoom.clientSecret}</li>
+ * <li>{@code nidan.teleconsultation.zoom.accountId}</li>
+ * <li>{@code nidan.teleconsultation.zoom.clientId}</li>
+ * <li>{@code nidan.teleconsultation.zoom.clientSecret}</li>
  * </ul>
  */
 public class ZoomTeleconsultationProvider implements TeleconsultationProvider {
 
     private static final Logger log = LoggerFactory.getLogger(ZoomTeleconsultationProvider.class);
 
-    private static final String PROP_ACCOUNT_ID    = "nidan.teleconsultation.zoom.accountId";
-    private static final String PROP_CLIENT_ID     = "nidan.teleconsultation.zoom.clientId";
+    private static final String PROP_ACCOUNT_ID = "nidan.teleconsultation.zoom.accountId";
+    private static final String PROP_CLIENT_ID = "nidan.teleconsultation.zoom.clientId";
     private static final String PROP_CLIENT_SECRET = "nidan.teleconsultation.zoom.clientSecret";
-    private static final String PROP_TOPIC         = "nidan.teleconsultation.zoom.meetingTopic";
-    private static final String PROP_TOKEN_URL     = "nidan.teleconsultation.zoom.tokenUrl";
-    private static final String PROP_MEETING_URL   = "nidan.teleconsultation.zoom.meetingUrl";
+    private static final String PROP_TOPIC = "nidan.teleconsultation.zoom.meetingTopic";
+    private static final String PROP_TOKEN_URL = "nidan.teleconsultation.zoom.tokenUrl";
+    private static final String PROP_MEETING_URL = "nidan.teleconsultation.zoom.meetingUrl";
 
-    private static final String DEFAULT_TOKEN_URL   = "https://zoom.us/oauth/token";
+    private static final String DEFAULT_TOKEN_URL = "https://zoom.us/oauth/token";
     private static final String DEFAULT_MEETING_URL = "https://api.zoom.us/v2/users/me/meetings";
 
     private static final int CONNECT_TIMEOUT_MS = 10_000;
-    private static final int READ_TIMEOUT_MS    = 10_000;
+    private static final int READ_TIMEOUT_MS = 10_000;
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
@@ -67,15 +70,16 @@ public class ZoomTeleconsultationProvider implements TeleconsultationProvider {
 
     @Override
     public String generateLink(String uuid) {
-        String accountId    = gp(PROP_ACCOUNT_ID);
-        String clientId     = gp(PROP_CLIENT_ID);
+        String accountId = gp(PROP_ACCOUNT_ID);
+        String clientId = gp(PROP_CLIENT_ID);
         String clientSecret = gp(PROP_CLIENT_SECRET);
-        String topic        = gp(PROP_TOPIC);
-        if (blank(topic)) topic = "Teleconsultation";
+        String topic = gp(PROP_TOPIC);
+        if (blank(topic))
+            topic = "Teleconsultation";
 
         if (blank(accountId) || blank(clientId) || blank(clientSecret)) {
             throw new IllegalStateException(
-                "Zoom credentials not configured. Set nidan.teleconsultation.zoom.accountId/clientId/clientSecret via OpenMRS Global Properties.");
+                    "Zoom credentials not configured. Set nidan.teleconsultation.zoom.accountId/clientId/clientSecret via OpenMRS Global Properties.");
         }
 
         try {
@@ -91,23 +95,28 @@ public class ZoomTeleconsultationProvider implements TeleconsultationProvider {
     // ── Appointment Metadata Resolution ─────────────────────────────────────
 
     private ScheduledAppointmentInfo fetchAppointmentDetails(String uuid) {
-        if (blank(uuid)) return null;
+        if (blank(uuid))
+            return null;
         try {
-            Class<?> apptServiceClass = Context.loadClass("org.openmrs.module.appointments.service.AppointmentsService");
+            Class<?> apptServiceClass = Context
+                    .loadClass("org.openmrs.module.appointments.service.AppointmentsService");
             Object apptService = Context.getService(apptServiceClass);
-            if (apptService == null) return null;
+            if (apptService == null)
+                return null;
 
             Method getApptMethod = apptServiceClass.getMethod("getAppointmentByUuid", String.class);
             Object appointment = getApptMethod.invoke(apptService, uuid);
-            if (appointment == null) return null;
+            if (appointment == null)
+                return null;
 
             Method getStartMethod = appointment.getClass().getMethod("getStartDateTime");
-            Method getEndMethod   = appointment.getClass().getMethod("getEndDateTime");
+            Method getEndMethod = appointment.getClass().getMethod("getEndDateTime");
 
             Date startDate = (Date) getStartMethod.invoke(appointment);
-            Date endDate   = (Date) getEndMethod.invoke(appointment);
+            Date endDate = (Date) getEndMethod.invoke(appointment);
 
-            if (startDate == null) return null;
+            if (startDate == null)
+                return null;
 
             SimpleDateFormat sdf = new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'");
             sdf.setTimeZone(TimeZone.getTimeZone("UTC"));
@@ -123,7 +132,9 @@ public class ZoomTeleconsultationProvider implements TeleconsultationProvider {
             }
             return info;
         } catch (Exception e) {
-            log.debug("[nidan-teleconsultation] Could not resolve appointment details for uuid={}, using instant meeting fallback", uuid, e);
+            log.debug(
+                    "[nidan-teleconsultation] Could not resolve appointment details for uuid={}, using instant meeting fallback",
+                    uuid, e);
             return null;
         }
     }
@@ -132,7 +143,8 @@ public class ZoomTeleconsultationProvider implements TeleconsultationProvider {
 
     private String fetchAccessToken(String accountId, String clientId, String clientSecret) throws Exception {
         String tokenUrl = gp(PROP_TOKEN_URL);
-        if (blank(tokenUrl)) tokenUrl = DEFAULT_TOKEN_URL;
+        if (blank(tokenUrl))
+            tokenUrl = DEFAULT_TOKEN_URL;
         String urlStr = tokenUrl + "?grant_type=account_credentials&account_id=" + accountId;
         HttpURLConnection conn = openConnection(urlStr, "POST");
 
@@ -153,7 +165,8 @@ public class ZoomTeleconsultationProvider implements TeleconsultationProvider {
 
     private String createMeeting(String accessToken, String topic, ScheduledAppointmentInfo apptInfo) throws Exception {
         String meetingUrl = gp(PROP_MEETING_URL);
-        if (blank(meetingUrl)) meetingUrl = DEFAULT_MEETING_URL;
+        if (blank(meetingUrl))
+            meetingUrl = DEFAULT_MEETING_URL;
         HttpURLConnection conn = openConnection(meetingUrl, "POST");
         conn.setRequestProperty("Authorization", "Bearer " + accessToken);
         conn.setRequestProperty("Content-Type", "application/json");
@@ -165,6 +178,8 @@ public class ZoomTeleconsultationProvider implements TeleconsultationProvider {
         Map<String, Object> settingsMap = new HashMap<>();
         settingsMap.put("join_before_host", true);
         settingsMap.put("waiting_room", false);
+        settingsMap.put("mute_upon_entry", false);
+        settingsMap.put("enforce_login", false);
         bodyMap.put("settings", settingsMap);
 
         if (apptInfo != null) {

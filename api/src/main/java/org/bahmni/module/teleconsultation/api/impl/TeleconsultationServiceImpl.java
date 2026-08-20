@@ -20,7 +20,15 @@ public class TeleconsultationServiceImpl extends BaseOpenmrsService implements T
 		if (!isEnabled()) {
 			throw new IllegalStateException("Teleconsultation is disabled (nidan.teleconsultation.enabled=false).");
 		}
-		return resolveProvider().generateLink(uuid);
+		return resolveProvider(null).generateLink(uuid);
+	}
+
+	@Override
+	public String generateTeleconsultationLink(String uuid, String providerHint) {
+		if (!isEnabled()) {
+			throw new IllegalStateException("Teleconsultation is disabled (nidan.teleconsultation.enabled=false).");
+		}
+		return resolveProvider(providerHint).generateLink(uuid);
 	}
 
 	@Override
@@ -39,8 +47,11 @@ public class TeleconsultationServiceImpl extends BaseOpenmrsService implements T
 		return val == null || val.trim().isEmpty() || Boolean.parseBoolean(val.trim());
 	}
 
-	private TeleconsultationProvider resolveProvider() {
-		switch (activeProviderName()) {
+	private TeleconsultationProvider resolveProvider(String hint) {
+		String name = (hint != null && !hint.trim().isEmpty())
+				? hint.trim().toLowerCase()
+				: activeProviderName();
+		switch (name) {
 			case "zoom":  return new ZoomTeleconsultationProvider();
 			default:      return new JitsiTeleconsultationProvider();   // "jitsi" + any unknown value
 		}
